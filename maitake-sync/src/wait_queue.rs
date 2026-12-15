@@ -1454,6 +1454,12 @@ impl<Lock: ScopedRawMutex> PinnedDrop for Wait<'_, Lock> {
     }
 }
 
+// safety: `Wait` is not automatically `Sync` because `Waiter` contains an
+// `UnsafeCell`. Shared references to `Wait` never access that `UnsafeCell`
+// (polling, subscribing, and dropping all require `&mut self`), so `Wait` is
+// `Sync` whenever `self.queue` (`&WaitQueue<Lock>`) is `Sync`.
+unsafe impl<Lock: ScopedRawMutex + Sync> Sync for Wait<'_, Lock> {}
+
 // === impl QueueState ===
 
 impl QueueState {
@@ -1711,4 +1717,8 @@ feature! {
             this.waiter.release(&*this.queue);
         }
     }
+
+    // safety: same as `Wait` above; `Arc<WaitQueue<Lock>>` is `Sync` when
+    // `WaitQueue<Lock>` is `Send + Sync`, i.e., `Lock: Send + Sync`.
+    unsafe impl<Lock: ScopedRawMutex + Send + Sync> Sync for WaitOwned<Lock> {}
 }
