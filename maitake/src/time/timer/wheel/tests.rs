@@ -89,6 +89,28 @@ fn test_next_set_bit() {
     assert_eq!(dbg!(next_set_bit(0b0000_1000, 4)), Some(64 + 3));
 }
 
+#[test]
+#[cfg_attr(miri, ignore)]
+fn next_deadline_wraps_top_level_wheel() {
+    let mut wheel = Wheel::new(Core::WHEELS - 1);
+    let slot_ticks = wheel.ticks_per_slot;
+    let wheel_ticks = wheel.ticks_per_wheel;
+    let now = 62 * slot_ticks + slot_ticks / 2;
+
+    // Wrapped deadline in slot 0 of the next rotation.
+    wheel.fill_slot(0);
+    let deadline = wheel.next_deadline(now).expect("slot 0 is occupied");
+    assert_eq!(deadline.slot, 0);
+    assert_eq!(deadline.ticks, wheel_ticks);
+
+    // Wrapped deadline in slot 3 of the next rotation.
+    wheel.clear_slot(0);
+    wheel.fill_slot(3);
+    let deadline = wheel.next_deadline(now).expect("slot 3 is occupied");
+    assert_eq!(deadline.slot, 3);
+    assert_eq!(deadline.ticks, wheel_ticks + 3 * slot_ticks);
+}
+
 proptest! {
     #[test]
     // This test doesn't exercise anything that's potentially memory-unsafe, so

@@ -379,8 +379,9 @@ impl Wheel {
         let distance = self.next_slot_distance(now)?;
 
         let slot = distance % Self::SLOTS;
-        // does the next slot wrap this wheel around from the now slot?
-        let skipped = distance.saturating_sub(Self::SLOTS);
+        // `next_slot_distance` encodes a wrapped slot as `SLOTS + slot`, so
+        // dividing by `SLOTS` yields the number of full rotations skipped (0 or 1).
+        let skipped = distance / Self::SLOTS;
 
         debug_assert!(distance < Self::SLOTS * 2);
         debug_assert!(
