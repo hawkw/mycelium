@@ -638,6 +638,19 @@ impl StaticScheduler {
     pub fn tick(&'static self) -> Tick {
         self.0.tick_n(Self::DEFAULT_TICK_SIZE)
     }
+
+    /// Drains the run queue, canceling all currently queued tasks without
+    /// polling their inner futures.
+    ///
+    /// Any [`JoinHandle`] waiting on a canceled task will be woken and resolve
+    /// to a canceled [`JoinError`]. Tasks with no remaining external references
+    /// are dropped immediately.
+    ///
+    /// [`JoinHandle`]: crate::task::JoinHandle
+    /// [`JoinError`]: crate::task::JoinError
+    pub fn cancel_all(&'static self) {
+        self.0.cancel_all();
+    }
 }
 
 impl Schedule for &'static StaticScheduler {
@@ -759,6 +772,19 @@ impl LocalStaticScheduler {
     /// [run-loops]: crate::scheduler#executing-tasks
     pub fn tick(&'static self) -> Tick {
         self.core.tick_n(Self::DEFAULT_TICK_SIZE)
+    }
+
+    /// Drains the run queue, canceling all currently queued tasks without
+    /// polling their inner futures.
+    ///
+    /// Any [`JoinHandle`] waiting on a canceled task will be woken and resolve
+    /// to a canceled [`JoinError`]. Tasks with no remaining external references
+    /// are dropped immediately.
+    ///
+    /// [`JoinHandle`]: crate::task::JoinHandle
+    /// [`JoinError`]: crate::task::JoinError
+    pub fn cancel_all(&'static self) {
+        self.core.cancel_all();
     }
 
     /// Returns a new [`LocalStaticSpawner`] that can be used by other threads to
@@ -955,6 +981,24 @@ impl Core {
         }
 
         tick
+    }
+
+    fn cancel_all(&self) {
+        loop {
+            let task = match self.run_queue.try_dequeue() {
+                Ok(task) => task,
+                Err(TryDequeueError::Inconsistent) => {
+                    core::hint::spin_loop();
+                    continue;
+                }
+                Err(TryDequeueError::Busy | TryDequeueError::Empty) => break,
+            };
+
+            self.queued.fetch_sub(1, Relaxed);
+            task.cancel_in_place();
+            let _ = task.poll();
+            drop(task);
+        }
     }
 }
 
@@ -1259,6 +1303,19 @@ feature! {
         /// [run-loops]: crate::scheduler#executing-tasks
         pub fn tick(&self) -> Tick {
             self.0.tick_n(Self::DEFAULT_TICK_SIZE)
+        }
+
+        /// Drains the run queue, canceling all currently queued tasks without
+        /// polling their inner futures.
+        ///
+        /// Any [`JoinHandle`] waiting on a canceled task will be woken and
+        /// resolve to a canceled [`JoinError`]. Tasks with no remaining
+        /// external references are dropped immediately.
+        ///
+        /// [`JoinHandle`]: crate::task::JoinHandle
+        /// [`JoinError`]: crate::task::JoinError
+        pub fn cancel_all(&self) {
+            self.0.cancel_all();
         }
     }
 
@@ -1617,6 +1674,19 @@ feature! {
         /// [run-loops]: crate::scheduler#executing-tasks
         pub fn tick(&self) -> Tick {
             self.core.tick_n(Self::DEFAULT_TICK_SIZE)
+        }
+
+        /// Drains the run queue, canceling all currently queued tasks without
+        /// polling their inner futures.
+        ///
+        /// Any [`JoinHandle`] waiting on a canceled task will be woken and
+        /// resolve to a canceled [`JoinError`]. Tasks with no remaining
+        /// external references are dropped immediately.
+        ///
+        /// [`JoinHandle`]: crate::task::JoinHandle
+        /// [`JoinError`]: crate::task::JoinError
+        pub fn cancel_all(&self) {
+            self.core.cancel_all();
         }
 
         /// Returns a new [`LocalSpawner`] that can be used by other threads to
