@@ -1,6 +1,6 @@
 use super::*;
 use crate::loom::sync::Arc;
-use crate::util::test::{assert_future, NopRawMutex};
+use crate::util::test::{assert_future, assert_send_sync, NopRawMutex};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use tokio_test::{assert_pending, assert_ready, assert_ready_ok, task};
 
@@ -169,6 +169,11 @@ fn subscribe_consumes_wakeup() {
 
     let mut future2 = task::spawn(q.wait());
     future2.enter(|_, f| assert_pending!(f.subscribe()));
+}
+
+#[test]
+fn wait_owned_is_send_and_sync() {
+    assert_send_sync::<WaitOwned>();
 }
 
 #[test]
