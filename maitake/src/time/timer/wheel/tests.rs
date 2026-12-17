@@ -90,8 +90,13 @@ fn test_next_set_bit() {
 }
 
 #[test]
+// This test doesn't exercise anything that's potentially memory-unsafe, so
+// don't spend time running it under miri.
 #[cfg_attr(miri, ignore)]
 fn next_deadline_wraps_top_level_wheel() {
+    // Each top-level slot spans 2^30 ticks. Start halfway through slot 62 and
+    // schedule two seconds ahead so the deadline lands in slot 0 of the next
+    // rotation.
     let mut wheel = Wheel::new(Core::WHEELS - 1);
     let slot_ticks = wheel.ticks_per_slot;
     let wheel_ticks = wheel.ticks_per_wheel;
