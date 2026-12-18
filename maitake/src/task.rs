@@ -1002,6 +1002,15 @@ impl TaskRef {
         canceled
     }
 
+    /// Mark the task as canceled without re-enqueueing it.
+    ///
+    /// Used when the scheduler already owns the [`TaskRef`] (for example, after
+    /// dequeueing it during `cancel_all`) and will immediately finish canceling
+    /// it.
+    pub(crate) fn cancel_in_place(&self) -> bool {
+        self.state().cancel()
+    }
+
     /// Returns `true` if this task has completed.
     ///
     /// Tasks are considered completed when the spawned [`Future`] has returned

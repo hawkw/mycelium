@@ -638,6 +638,19 @@ impl StaticScheduler {
     pub fn tick(&'static self) -> Tick {
         self.0.tick_n(Self::DEFAULT_TICK_SIZE)
     }
+
+    /// Drains the run queue, canceling all currently queued tasks without
+    /// polling their inner futures.
+    ///
+    /// Any [`JoinHandle`] waiting on a canceled task will be woken and resolve
+    /// to a canceled [`JoinError`]. Tasks with no remaining external references
+    /// are dropped immediately.
+    ///
+    /// [`JoinHandle`]: crate::task::JoinHandle
+    /// [`JoinError`]: crate::task::JoinError
+    pub fn cancel_all(&'static self) {
+        self.0.cancel_all();
+    }
 }
 
 impl Schedule for &'static StaticScheduler {
@@ -759,6 +772,19 @@ impl LocalStaticScheduler {
     /// [run-loops]: crate::scheduler#executing-tasks
     pub fn tick(&'static self) -> Tick {
         self.core.tick_n(Self::DEFAULT_TICK_SIZE)
+    }
+
+    /// Drains the run queue, canceling all currently queued tasks without
+    /// polling their inner futures.
+    ///
+    /// Any [`JoinHandle`] waiting on a canceled task will be woken and resolve
+    /// to a canceled [`JoinError`]. Tasks with no remaining external references
+    /// are dropped immediately.
+    ///
+    /// [`JoinHandle`]: crate::task::JoinHandle
+    /// [`JoinError`]: crate::task::JoinError
+    pub fn cancel_all(&'static self) {
+        self.core.cancel_all();
     }
 
     /// Returns a new [`LocalStaticSpawner`] that can be used by other threads to
@@ -956,6 +982,24 @@ impl Core {
 
         tick
     }
+
+    fn cancel_all(&self) {
+        loop {
+            let task = match self.run_queue.try_dequeue() {
+                Ok(task) => task,
+                Err(TryDequeueError::Inconsistent) => {
+                    core::hint::spin_loop();
+                    continue;
+                }
+                Err(TryDequeueError::Busy | TryDequeueError::Empty) => break,
+            };
+
+            self.queued.fetch_sub(1, Relaxed);
+            task.cancel_in_place();
+            let _ = task.poll();
+            drop(task);
+        }
+    }
 }
 
 impl Tick {
@@ -963,6 +1007,26 @@ impl Tick {
     pub fn woken(&self) -> usize {
         self.woken_external + self.woken_internal
     }
+}
+
+/// A hook notified when a task is scheduled on a local scheduler.
+///
+/// Runtimes that park a worker thread inside an OS reactor (such as `epoll`,
+/// `kqueue`, or `io_uring`) can pass an `ExternalWaker` to
+/// `LocalScheduler::with_external_waker` so that waking a task from another
+/// thread unblocks the reactor.
+pub trait ExternalWaker: Send + Sync + core::fmt::Debug + 'static {
+    /// Called when a task is scheduled on the associated scheduler.
+    ///
+    /// This may be invoked from any thread (for example, when a task's
+    /// [`core::task::Waker`] is woken remotely or a task is spawned via a
+    /// remote spawner).
+    fn wake(&self);
+}
+
+impl ExternalWaker for () {
+    #[inline]
+    fn wake(&self) {}
 }
 
 // Additional types and capabilities only available with the "alloc"
@@ -1013,6 +1077,7 @@ feature! {
     #[derive(Clone, Debug, Default)]
     pub struct LocalScheduler {
         core: Arc<Core>,
+        waker: Option<alloc::sync::Arc<dyn ExternalWaker>>,
         _not_send: PhantomData<*mut ()>,
     }
 
@@ -1038,7 +1103,10 @@ feature! {
     ///
     /// This type is returned by [`LocalScheduler::spawner`].
     #[derive(Clone, Debug)]
-    pub struct LocalSpawner(Weak<Core>);
+    pub struct LocalSpawner {
+        core: Weak<Core>,
+        waker: Option<Weak<dyn ExternalWaker>>,
+    }
 
     // === impl Scheduler ===
 
@@ -1236,6 +1304,19 @@ feature! {
         pub fn tick(&self) -> Tick {
             self.0.tick_n(Self::DEFAULT_TICK_SIZE)
         }
+
+        /// Drains the run queue, canceling all currently queued tasks without
+        /// polling their inner futures.
+        ///
+        /// Any [`JoinHandle`] waiting on a canceled task will be woken and
+        /// resolve to a canceled [`JoinError`]. Tasks with no remaining
+        /// external references are dropped immediately.
+        ///
+        /// [`JoinHandle`]: crate::task::JoinHandle
+        /// [`JoinError`]: crate::task::JoinError
+        pub fn cancel_all(&self) {
+            self.0.cancel_all();
+        }
     }
 
     impl Schedule for Scheduler {
@@ -1389,6 +1470,22 @@ feature! {
         #[must_use]
         pub fn new() -> Self {
             Self::default()
+        }
+
+        /// Returns a new `LocalScheduler` that notifies `waker` whenever a
+        /// task is scheduled on it.
+        ///
+        /// This is intended for runtimes that block an executor thread in an
+        /// external reactor (such as `epoll`, `kqueue`, or `io_uring`) and
+        /// need cross-thread wakeups or remote spawns to wake the parked
+        /// thread.
+        #[must_use]
+        pub fn with_external_waker(waker: impl ExternalWaker) -> Self {
+            Self {
+                core: Default::default(),
+                waker: Some(alloc::sync::Arc::new(waker)),
+                _not_send: PhantomData,
+            }
         }
 
         /// Returns a new [task `Builder`][`Builder`] for configuring tasks prior to spawning
@@ -1579,18 +1676,37 @@ feature! {
             self.core.tick_n(Self::DEFAULT_TICK_SIZE)
         }
 
+        /// Drains the run queue, canceling all currently queued tasks without
+        /// polling their inner futures.
+        ///
+        /// Any [`JoinHandle`] waiting on a canceled task will be woken and
+        /// resolve to a canceled [`JoinError`]. Tasks with no remaining
+        /// external references are dropped immediately.
+        ///
+        /// [`JoinHandle`]: crate::task::JoinHandle
+        /// [`JoinError`]: crate::task::JoinError
+        pub fn cancel_all(&self) {
+            self.core.cancel_all();
+        }
+
         /// Returns a new [`LocalSpawner`] that can be used by other threads to
         /// spawn [`Send`] tasks on this scheduler.
         #[must_use = "the returned `LocalSpawner` does nothing unless used to spawn tasks"]
         #[cfg(not(loom))] // Loom's `Arc` does not have a weak reference type...
         pub fn spawner(&self) -> LocalSpawner {
-            LocalSpawner(Arc::downgrade(&self.core))
+            LocalSpawner {
+                core: Arc::downgrade(&self.core),
+                waker: self.waker.as_ref().map(alloc::sync::Arc::downgrade),
+            }
         }
     }
 
     impl Schedule for LocalScheduler {
         fn schedule(&self, task: TaskRef) {
-            self.core.wake(task)
+            self.core.wake(task);
+            if let Some(ref waker) = self.waker {
+                waker.wake();
+            }
         }
 
         fn current_task(&self) -> Option<TaskRef> {
@@ -1634,6 +1750,20 @@ feature! {
     // === impl LocalSpawner ===
 
     impl LocalSpawner {
+        #[cfg(not(loom))]
+        fn upgrade(&self) -> Option<LocalScheduler> {
+            let core = self.core.upgrade()?;
+            let waker = match &self.waker {
+                Some(waker) => Some(waker.upgrade()?),
+                None => None,
+            };
+            Some(LocalScheduler {
+                core,
+                waker,
+                _not_send: PhantomData,
+            })
+        }
+
         /// Spawn a task on the [`LocalScheduler`] this handle
         /// references.
         ///
@@ -1661,8 +1791,14 @@ feature! {
             F: Future + Send +'static,
             F::Output: Send + 'static,
         {
-            match self.0.upgrade() {
-                Some(core) => LocalScheduler { core, _not_send: PhantomData }.spawn(future),
+            match self.upgrade() {
+                Some(scheduler) => {
+                    let join = scheduler.spawn(future);
+                    if let Some(ref waker) = scheduler.waker {
+                        waker.wake();
+                    }
+                    join
+                }
                 None => JoinHandle::error(task::join_handle::JoinErrorKind::Shutdown),
             }
         }
@@ -1700,8 +1836,14 @@ feature! {
             F: Future + Send + 'static,
             F::Output: Send + 'static,
         {
-            match self.0.upgrade() {
-                Some(core) => LocalScheduler { core, _not_send: PhantomData }.spawn_allocated(task),
+            match self.upgrade() {
+                Some(scheduler) => {
+                    let join = scheduler.spawn_allocated(task);
+                    if let Some(ref waker) = scheduler.waker {
+                        waker.wake();
+                    }
+                    join
+                }
                 None => JoinHandle::error(task::join_handle::JoinErrorKind::Shutdown),
             }
         }
