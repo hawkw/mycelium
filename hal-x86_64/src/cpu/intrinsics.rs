@@ -1,5 +1,6 @@
 use super::DtablePtr;
 use core::arch::asm;
+use core::sync::atomic::{compiler_fence, Ordering};
 pub use core::arch::x86_64::{
     _rdrand16_step as rdrand16_step, _rdrand32_step as rdrand32_step,
     _rdrand64_step as rdrand64_step, _rdtsc as rdtsc,
@@ -34,7 +35,8 @@ pub unsafe fn hlt() {
 /// [`interrupt::Control::enter_critical`]: crate::interrupt::Idt#method.enter_critical
 #[inline(always)]
 pub unsafe fn cli() {
-    asm!("cli", options(nomem, nostack))
+    asm!("cli", options(nostack));
+    compiler_fence(Ordering::SeqCst);
 }
 
 /// Perform one x86 `sti` instruction.
@@ -52,7 +54,8 @@ pub unsafe fn cli() {
 /// [`interrupt::Control::enter_critical`]: crate::interrupt::Idt#method.enter_critical
 #[inline(always)]
 pub unsafe fn sti() {
-    asm!("sti", options(nomem, nostack))
+    compiler_fence(Ordering::SeqCst);
+    asm!("sti", options(nostack));
 }
 
 /// Perform one x86 `lidt` (*L*oad *I*interrupt *D*escriptor *T*able)
